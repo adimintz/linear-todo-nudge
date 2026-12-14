@@ -29,10 +29,17 @@ const STYLE = `
   .close:hover { background: var(--hover); color: var(--fg); }
   .message { margin: 0; padding: 0 14px 12px; color: var(--muted); }
   .message.error { color: var(--error); }
-  ul { margin: 0; padding: 0 6px 6px; list-style: none; max-height: 220px; overflow: auto; }
-  li a { display: flex; align-items: center; gap: 10px; padding: 6px 8px; border-radius: 4px;
-    color: var(--fg); text-decoration: none; min-width: 0; }
-  li a:hover { background: var(--hover); }
+  .rows { padding: 0 6px 6px; max-height: 220px; overflow: auto; }
+  .row { display: flex; align-items: center; gap: 10px; padding: 6px 8px; border-radius: 4px; min-width: 0; }
+  label.row { cursor: pointer; }
+  label.row:hover { background: var(--hover); }
+  .check { appearance: none; flex: none; width: 14px; height: 14px; margin: 0; border-radius: 3px;
+    border: 1px solid var(--btn-border); background: var(--btn); cursor: pointer; display: grid; place-items: center; }
+  .check:checked { background: var(--accent); border-color: var(--accent); }
+  .check:checked::after { content: ""; width: 4px; height: 8px; margin-top: -2px;
+    border: solid #fff; border-width: 0 2px 2px 0; transform: rotate(45deg); }
+  a.id { color: var(--muted); text-decoration: none; }
+  a.id:hover { color: var(--fg); text-decoration: underline; }
   .status { flex: none; width: 10px; height: 10px; border-radius: 50%; border: 1.5px dashed var(--muted); box-sizing: border-box; }
   .id { flex: none; color: var(--muted); font-size: 12px; font-variant-numeric: tabular-nums; min-width: 64px; }
   .name { flex: 1; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
@@ -41,7 +48,8 @@ const STYLE = `
   .secondary { color: var(--fg); background: var(--btn); border: 1px solid var(--btn-border); }
   .secondary:hover { background: var(--hover); }
   .primary { color: #fff; background: var(--accent); border: 1px solid var(--accent); }
-  .primary:hover { background: var(--accent-hover); border-color: var(--accent-hover); }
+  .primary:disabled { opacity: .5; cursor: default; }
+  .primary:hover:not(:disabled) { background: var(--accent-hover); border-color: var(--accent-hover); }
   button:focus-visible, a:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
 `;
 
@@ -96,38 +104,93 @@ function openClaudeSession(tickets, folder) {
   window.location.href = `claude://code/new?${params}`;
 }
 
-async function check() {
-  if (document.getElementById(HOST_ID)) return;
-  const result = await chrome.runtime.sendMessage({ type: 'fetch-todo' });
-  if (result.error === 'no-key') {
+const TICKET_PATH = /\/issue\/([A-Za-z][A-Za-z0-9]*-\d+)/;
+
+let todoTickets = [];
+let fetchError = null;
+let dismissedView = null;
+let renderedView = null;
+
+function currentView() {
+  return location.pathname.match(TICKET_PATH)?.[1].toUpperCase() ?? 'list';
+}
+
+function dismiss() {
+  dismissedView = currentView();
+  removePopover();
+}
+
+function ticketRow(ticket, checkbox) {
+  return element(checkbox ? 'label' : 'div', { className: 'row', title: ticket.title }, [
+    checkbox ?? element('span', { className: 'status' }),
+    element('a', { className: 'id', href: ticket.url, textContent: ticket.identifier }),
+    element('span', { className: 'name', textContent: ticket.title })
+  ]);
+}
+
+async function startWork(tickets) {
+  const { addressed = [], folder = DEFAULT_FOLDER } = await chrome.storage.local.get(['addressed', 'folder']);
+  await chrome.storage.local.set({ addressed: [...new Set([...addressed, ...tickets.map((ticket) => ticket.identifier)])] });
+  removePopover();
+  openClaudeSession(tickets, folder);
+}
+
+function showTicketPopover(ticket) {
+  showPopover([`Work on ${ticket.identifier}?`], [element('div', { className: 'rows' }, [ticketRow(ticket)])], [
+    button('Not now', 'secondary', dismiss),
+    button('Open in Claude', 'primary', () => startWork([ticket]))
+  ]);
+}
+
+function showListPopover(tickets) {
+  const openButton = button('Open in Claude', 'primary', () => startWork(tickets.filter((_, index) => checkboxes[index].checked)));
+  const checkboxes = tickets.map(() => element('input', { type: 'checkbox', className: 'check' }));
+  const updateOpenButton = () => {
+    const selectedCount = checkboxes.filter((checkbox) => checkbox.checked).length;
+    openButton.disabled = selectedCount === 0;
+    openButton.textContent = selectedCount ? `Open ${selectedCount} in Claude` : 'Open in Claude';
+  };
+  checkboxes.forEach((checkbox) => checkbox.addEventListener('change', updateOpenButton));
+  updateOpenButton();
+  showPopover(
+    ['Pick to-do tickets to work on', element('span', { className: 'count', textContent: tickets.length })],
+    [element('div', { className: 'rows' }, tickets.map((ticket, index) => ticketRow(ticket, checkboxes[index])))],
+    [button('Not now', 'secondary', dismiss), openButton]
+  );
+}
+
+async function render() {
+  const view = currentView();
+  renderedView = view;
+  removePopover();
+  if (dismissedView === view) return;
+  if (fetchError === 'no-key') {
     showPopover(['To-do nudge'], [element('p', { className: 'message', textContent: 'Add your Linear API key to start.' })], [
-      button('Not now', 'secondary', removePopover),
+      button('Not now', 'secondary', dismiss),
       button('Open settings', 'primary', () => { chrome.runtime.sendMessage({ type: 'open-options' }); removePopover(); })
     ]);
-    return;
-  }
-  if (result.error) {
-    showPopover(['To-do nudge'], [element('p', { className: 'message error', textContent: result.error })], [button('Close', 'secondary', removePopover)]);
-    return;
-  }
-  // Only tickets not yet addressed: "Open in Claude" marks them as addressed, "Not now" only closes the popover.
-  const { addressed = [], folder = DEFAULT_FOLDER } = await chrome.storage.local.get(['addressed', 'folder']);
-  const tickets = result.tickets.filter((ticket) => !addressed.includes(ticket.identifier));
-  if (tickets.length) {
-    const markAddressed = () => chrome.storage.local.set({ addressed: [...addressed, ...tickets.map((ticket) => ticket.identifier)] });
-    const list = element('ul', {}, tickets.map((ticket) =>
-      element('li', {}, [element('a', { href: ticket.url, title: ticket.title }, [
-        element('span', { className: 'status' }),
-        element('span', { className: 'id', textContent: ticket.identifier }),
-        element('span', { className: 'name', textContent: ticket.title })
-      ])])
-    ));
-    showPopover(['Work on your to-do tickets?', element('span', { className: 'count', textContent: tickets.length })], [list], [
-      button('Not now', 'secondary', removePopover),
-      button('Open in Claude', 'primary', () => { markAddressed(); removePopover(); openClaudeSession(tickets, folder); })
-    ]);
+  } else if (fetchError) {
+    showPopover(['To-do nudge'], [element('p', { className: 'message error', textContent: fetchError })], [button('Close', 'secondary', dismiss)]);
+  } else if (view === 'list') {
+    const { addressed = [] } = await chrome.storage.local.get('addressed');
+    const tickets = todoTickets.filter((ticket) => !addressed.includes(ticket.identifier));
+    if (tickets.length && renderedView === view) showListPopover(tickets);
+  } else {
+    // On a ticket's own page the popover is only about that ticket, addressed or not.
+    const ticket = todoTickets.find((todo) => todo.identifier === view);
+    if (ticket) showTicketPopover(ticket);
   }
 }
 
-check();
-setInterval(check, CHECK_EVERY_MS);
+async function refresh() {
+  const result = await chrome.runtime.sendMessage({ type: 'fetch-todo' });
+  fetchError = result.error ?? null;
+  todoTickets = result.tickets ?? [];
+  dismissedView = null;
+  render();
+}
+
+refresh();
+setInterval(refresh, CHECK_EVERY_MS);
+// Linear is a single-page app, so watch the URL for moves between the list and a ticket.
+setInterval(() => { if (currentView() !== renderedView) render(); }, 500);

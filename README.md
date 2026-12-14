@@ -12,7 +12,8 @@ Chrome extension. While linear.app is open, it checks your to-do (unstarted) Lin
 
 ## How it works
 
-- **Open in Claude** opens `claude://code/new?q=…&folder=…` and marks the tickets as addressed.
-- **Not now** only closes the popover. It shows again on the next check.
+- **Tick the tickets** you want, then **Open N in Claude**. It opens `claude://code/new?q=…&folder=…` with the message filled in (press Enter to send) and marks only the ticked tickets as addressed.
+- **On a ticket's page**, the popover is only about that ticket, if it's one of your to-do tickets (even an addressed one).
+- **Not now** only closes the popover for the page you are on. It shows again on the next check.
 - **Reset addressed tickets** (settings page) clears the addressed list, so every to-do ticket is offered again.
 - The API key, folder and addressed list are kept in the extension's Chrome storage.
